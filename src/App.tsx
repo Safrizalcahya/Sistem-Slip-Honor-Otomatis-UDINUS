@@ -264,11 +264,19 @@ export default function App() {
         await handleSyncGoogle(settings.spreadsheetId, settings.initialGid, res.accessToken);
       }
     } catch (err) {
-      setAuthNotice(
-        err instanceof Error
-          ? err.message
-          : 'Login Google dibatalkan atau pop-up diblokir browser.'
-      );
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      if (rawMsg.includes('auth/unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
+        setAuthNotice(
+          `Domain "${host}" belum diizinkan oleh Firebase Auth. Tambahkan "${host}" di Firebase Console (Authentication → Settings → Authorized domains) pada proyek gen-lang-client-0463683545, atau gunakan opsi "Google Apps Script Web App" di sebelah kanan.`
+        );
+      } else {
+        setAuthNotice(
+          err instanceof Error
+            ? err.message
+            : 'Login Google dibatalkan atau pop-up diblokir browser.'
+        );
+      }
     } finally {
       setIsSigningIn(false);
     }
