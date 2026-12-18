@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
+import { Download } from 'lucide-react';
 import { AssignmentItem } from '../types';
+import { exportScheduleSpreadsheetExcel } from '../services/pdfGenerator';
 
 interface PenugasanViewProps {
   assignments: AssignmentItem[];
@@ -41,13 +43,23 @@ export const PenugasanView: React.FC<PenugasanViewProps> = ({ assignments }) => 
   return (
     <div className="space-y-6">
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-        <div>
-          <h2 className="text-base font-display font-bold text-slate-900">
-            Data Detail Penugasan Dosen
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Menampilkan seluruh rincian jadwal jaga dan penugasan aktual dari spreadsheet ({filtered.length} dari {assignments.length} baris).
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h2 className="text-base font-display font-bold text-slate-900">
+              Data Detail Penugasan Dosen
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Menampilkan seluruh rincian jadwal jaga dan penugasan aktual dari tab OSCE, Pengawas, Soal, Koreksi, dan Panitia ({filtered.length} dari {assignments.length} baris).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => exportScheduleSpreadsheetExcel(filtered)}
+            className="px-3.5 py-2 text-xs font-medium bg-[#114D91] text-white rounded-lg hover:bg-[#0B3668] flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Ekspor Rincian Jadwal (.xlsx)</span>
+          </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">

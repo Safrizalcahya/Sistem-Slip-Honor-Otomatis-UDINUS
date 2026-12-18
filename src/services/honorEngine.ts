@@ -28,15 +28,17 @@ const COMPONENT_DEFS: { key: string; label: string }[] = [
 ];
 
 const REKAP_JAGA_BUCKETS: { key: string; label: string; match: RegExp }[] = [
-  { key: 'uts_koor', label: 'UTS Koordinator Pengawas', match: /uts.*koor|koordinator.*uts/i },
-  { key: 'uts_pendamping', label: 'UTS Pendamping', match: /uts.*pendamping|pendamping.*uts/i },
+  { key: 'uts_koor', label: 'UTS Koordinator Pengawas', match: /(uts.*koor|koordinator|koor\.?\s*pengawas)/i },
+  { key: 'uts_pendamping', label: 'UTS Pendamping', match: /uts.*pendamping/i },
   { key: 'osce_koor', label: 'OSCE Koordinator/Pengawas', match: /osce.*(koor|pengawas)/i },
-  { key: 'osce_penguji', label: 'OSCE Penguji', match: /osce.*penguji|^penguji$/i },
+  { key: 'osce_penguji', label: 'OSCE Penguji', match: /(osce.*penguji|^penguji$)/i },
   { key: 'osce_probandus', label: 'OSCE Probandus', match: /probandus/i },
+  { key: 'osce_umum', label: 'Ujian Praktik / OSCE', match: /\bosce\b/i },
   { key: 'uas_koor', label: 'UAS Koordinator/Pendamping', match: /uas.*(koor|pendamping)/i },
   { key: 'soca', label: 'SOCA', match: /soca/i },
   { key: 'soal', label: 'Pembuatan Soal', match: /soal|naskah/i },
   { key: 'koreksi', label: 'Koreksi', match: /koreksi/i },
+  { key: 'panitia', label: 'Panitia Ujian', match: /panitia/i },
   { key: 'pengawas_umum', label: 'Pengawas Ujian', match: /pengawas/i },
   { key: 'pendamping_umum', label: 'Pendamping', match: /pendamping/i },
 ];
@@ -76,6 +78,35 @@ function getNum(
   return parseIndonesianNumber(fmt ?? raw);
 }
 
+function stripTitles(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/\b(prof|dr|drg|ir|ns|apt|hj|h)\.?/gi, ' ')
+    .replace(/,\s*[a-z0-9.,\s-]+$/i, '')
+    .replace(/[^a-z\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function inferDefaultAssignmentType(tabTitle: string): string {
+  const t = tabTitle.toLowerCase();
+  if (t.includes('osce')) return 'OSCE';
+  if (t.includes('pengawas')) return 'Pengawas Ujian';
+  if (t.includes('soal')) return 'Pembuatan Soal';
+  if (t.includes('koreksi')) return 'Koreksi';
+  if (t.includes('panitia')) return 'Panitia Ujian';
+  if (t.includes('soca')) return 'SOCA';
+  return 'Penugasan Ujian';
+}
+
+function findColumnByPattern(tab: SpreadsheetTabAudit, patterns: RegExp[]): string | undefined {
+  for (const p of patterns) {
+    const hit = tab.headers.find((h) => p.test(h));
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
 export interface EngineResult {
   lecturers: LecturerHonorRecord[];
   assignments: AssignmentItem[];
@@ -99,23 +130,31 @@ export function processSpreadsheetData(
     { npp: string; nama: string; bank: string; rekening: string; fakultas: string; seenCount: number }
   >();
   const nameToNpps = new Map<string, Set<string>>();
+  const exactNameLookup = new Map<string, string>();
+  const strippedNameLookup = new Map<string, string>();
 
-  // 1. Collect Master Lecturer Identity from master_dosen and rekap_honor tabs
+  // 1. Collect Master Lecturer Identity from rekap_honor and master_dosen tabs
   for (const tab of audit.tabs) {
     const map = mappings[tab.title];
     if (!map) continue;
     if (map.role !== 'master_dosen' && map.role !== 'rekap_honor') continue;
 
-    const startRow = map.headerRowIndex + 1;
+    const startRow = map.dataStartRowIndex ?? tab.dataStartRowIndex ?? map.headerRowIndex + 1;
+    const nppHeader = map.fields.npp || findColumnByPattern(tab, [/^npp$/i, /\bnpp\b/i]);
+    const namaHeader = map.fields.nama || findColumnByPattern(tab, [/^nama$/i, /nama.?dosen/i]);
+    const bankHeader = map.fields.bank || findColumnByPattern(tab, [/nama.?bank/i, /\bbank\b/i]);
+    const rekHeader = map.fields.rekening || findColumnByPattern(tab, [/rekening/i, /norek/i, /no\.?\s*rek/i]);
+
     for (let r = startRow; r < tab.rawValues.length; r++) {
-      const rawNpp = getStr(tab, r, map.fields.npp);
+      const rawNpp = getStr(tab, r, nppHeader);
       const npp = normalizeNpp(rawNpp);
-      const nama = getStr(tab, r, map.fields.nama);
-      const bank = getStr(tab, r, map.fields.bank);
-      const rekening = getStr(tab, r, map.fields.rekening);
+      const nama = getStr(tab, r, namaHeader);
+      const bank = getStr(tab, r, bankHeader);
+      const rekening = getStr(tab, r, rekHeader);
       const fakultas = getStr(tab, r, map.fields.fakultas);
 
       if (!npp && !nama) continue;
+      if (nama.toLowerCase() === 'total' || nama.toLowerCase().startsWith('jumlah ')) continue;
 
       if (!npp && nama) {
         anomalies.push({
@@ -135,6 +174,11 @@ export function processSpreadsheetData(
       if (normName) {
         if (!nameToNpps.has(normName)) nameToNpps.set(normName, new Set());
         nameToNpps.get(normName)!.add(npp);
+        if (!exactNameLookup.has(normName)) exactNameLookup.set(normName, npp);
+        const stripped = stripTitles(nama);
+        if (stripped && !strippedNameLookup.has(stripped)) {
+          strippedNameLookup.set(stripped, npp);
+        }
       }
 
       const existing = masterMap.get(npp);
@@ -157,7 +201,6 @@ export function processSpreadsheetData(
     }
   }
 
-  // Detect duplicate lecturer names across different NPPs
   for (const [normName, nppSet] of nameToNpps.entries()) {
     if (nppSet.size > 1) {
       anomalies.push({
@@ -173,24 +216,139 @@ export function processSpreadsheetData(
     }
   }
 
-  // 2. Collect & Deduplicate Assignments from 'penugasan' tabs
+  const resolveLecturerNpp = (rawNpp: string, rawName: string): string => {
+    const npp = normalizeNpp(rawNpp);
+    if (npp && masterMap.has(npp)) return npp;
+    if (npp) return npp;
+    const norm = rawName.toLowerCase().replace(/\s+/g, ' ').trim();
+    if (norm && exactNameLookup.has(norm)) return exactNameLookup.get(norm)!;
+    const stripped = stripTitles(rawName);
+    if (stripped && strippedNameLookup.has(stripped)) return strippedNameLookup.get(stripped)!;
+    return '';
+  };
+
+  // 2. Collect & Deduplicate Assignments from ALL 'penugasan' tabs (including 20261_UTS_OSCE, 20261_UTS-PENGAWAS, etc.)
   const assignments: AssignmentItem[] = [];
   const seenAssignmentKeys = new Set<string>();
+
+  const pushAssignment = (
+    tab: SpreadsheetTabAudit,
+    rowIdx: number,
+    rawNpp: string,
+    rawNama: string,
+    jenisPenugasan: string,
+    mataKuliah: string,
+    tanggal: string,
+    jam: string,
+    periode: string,
+    tahunAkademik: string,
+    fakultas: string,
+    qty: number,
+    tarif: number | null,
+    nominal: number | null,
+    subTag = ''
+  ) => {
+    const resolvedNpp = resolveLecturerNpp(rawNpp, rawNama);
+    if (!resolvedNpp) {
+      anomalies.push({
+        id: `assign-nonpp-${tab.title}-${rowIdx}-${subTag}`,
+        type: 'penugasan_tanpa_npp',
+        severity: 'warning',
+        sheetName: tab.title,
+        rowIndex: rowIdx + 1,
+        npp: '-',
+        nama: rawNama || '-',
+        message: `Penugasan "${jenisPenugasan || mataKuliah}" di tab "${tab.title}" baris ${rowIdx + 1} (${rawNama || 'tanpa nama'}) belum memiliki kecocokan NPP.`,
+      });
+      return;
+    }
+
+    const dedupKey = [
+      resolvedNpp,
+      jenisPenugasan.toLowerCase(),
+      mataKuliah.toLowerCase(),
+      tanggal.toLowerCase(),
+      jam.toLowerCase(),
+      periode.toLowerCase(),
+      tab.title.toLowerCase(),
+    ].join('|');
+
+    const isDuplicate = seenAssignmentKeys.has(dedupKey);
+    if (!isDuplicate) {
+      seenAssignmentKeys.add(dedupKey);
+    }
+
+    const matchedLecturer = masterMap.has(resolvedNpp);
+    if (!matchedLecturer) {
+      anomalies.push({
+        id: `assign-unmatched-${tab.title}-${rowIdx}-${subTag}`,
+        type: 'dosen_tidak_ditemukan',
+        severity: 'warning',
+        sheetName: tab.title,
+        rowIndex: rowIdx + 1,
+        npp: resolvedNpp,
+        nama: rawNama || '-',
+        message: `Penugasan NPP ${resolvedNpp} (${rawNama || 'Tanpa Nama'}) pada "${tab.title}" belum terdaftar di tab Rekap/Master Dosen.`,
+      });
+    }
+
+    assignments.push({
+      id: `${tab.title}-${rowIdx}-${subTag || '0'}`,
+      npp: resolvedNpp,
+      namaDosen: rawNama || masterMap.get(resolvedNpp)?.nama || resolvedNpp,
+      jenisPenugasan: jenisPenugasan || inferDefaultAssignmentType(tab.title),
+      mataKuliah: mataKuliah || '-',
+      tanggal: tanggal || '-',
+      jam: jam || '-',
+      periode: periode === 'SEMUA' ? 'UTS' : periode,
+      tahunAkademik,
+      fakultas,
+      jumlahPenugasan: qty > 0 ? qty : 1,
+      tarif,
+      nominal,
+      sourceSheet: tab.title,
+      sourceRow: rowIdx + 1,
+      matchedLecturer,
+      isDuplicate,
+    });
+  };
 
   for (const tab of audit.tabs) {
     const map = mappings[tab.title];
     if (!map || map.role !== 'penugasan') continue;
 
-    const startRow = map.headerRowIndex + 1;
+    const startRow = map.dataStartRowIndex ?? tab.dataStartRowIndex ?? map.headerRowIndex + 1;
+    const defaultJenis = inferDefaultAssignmentType(tab.title);
+    const defaultPeriode = tab.detectedPeriod || (settings.activePeriod !== 'SEMUA' ? settings.activePeriod : 'UTS');
+    const defaultTahun = tab.detectedAcademicYear || settings.academicYear;
+
+    // Detect any wide multi-role columns (e.g. Koordinator, Pengawas 1, Pengawas 2, Penguji, Pendamping, Probandus)
+    const wideRoleColumns = tab.headers.filter(
+      (h) =>
+        /(koordinator|koor|pengawas|penguji|pendamping|probandus|dosen|pembuat|korektor)/i.test(h) &&
+        !/(honor|tarif|nominal|jumlah|jml|kelas|total|rp)/i.test(h) &&
+        h !== map.fields.jenisPenugasan
+    );
+
+    const mkHeader =
+      map.fields.mataKuliah ||
+      findColumnByPattern(tab, [/mata.?kuliah/i, /\bmatkul\b/i, /\bblok\b/i, /\bmodul\b/i, /\bstasi\b/i, /materi/i, /kegiatan/i, /ruang/i]);
+    const tglHeader =
+      map.fields.tanggal ||
+      findColumnByPattern(tab, [/tanggal/i, /\btgl\b/i, /hari/i, /date/i]);
+    const jamHeader =
+      map.fields.jam ||
+      findColumnByPattern(tab, [/^jam$/i, /waktu/i, /pukul/i, /sesi/i]);
+
     for (let r = startRow; r < tab.rawValues.length; r++) {
-      const npp = normalizeNpp(getStr(tab, r, map.fields.npp));
-      const nama = getStr(tab, r, map.fields.nama);
-      const jenisPenugasan = getStr(tab, r, map.fields.jenisPenugasan);
-      const mataKuliah = getStr(tab, r, map.fields.mataKuliah);
-      const tanggal = getStr(tab, r, map.fields.tanggal);
-      const jam = getStr(tab, r, map.fields.jam);
-      const periode = getStr(tab, r, map.fields.periode) || settings.activePeriod || 'UMUM';
-      const tahunAkademik = getStr(tab, r, map.fields.tahunAkademik) || settings.academicYear;
+      const rawNpp = getStr(tab, r, map.fields.npp);
+      const rawNama = getStr(tab, r, map.fields.nama);
+      const jenisPenugasan = getStr(tab, r, map.fields.jenisPenugasan) || defaultJenis;
+      const mataKuliah = getStr(tab, r, mkHeader);
+      const tanggal = getStr(tab, r, tglHeader);
+      const jam = getStr(tab, r, jamHeader);
+      const periode = getStr(tab, r, map.fields.periode) || defaultPeriode;
+      const tahunAkademik = getStr(tab, r, map.fields.tahunAkademik) || defaultTahun;
       const fakultas = getStr(tab, r, map.fields.fakultas) || settings.facultyName;
       const qty =
         getNum(tab, r, map.fields.jumlahJaga) ??
@@ -199,80 +357,56 @@ export function processSpreadsheetData(
       const tarif = getNum(tab, r, map.fields.tarif);
       const nominal = getNum(tab, r, map.fields.nominalHonor);
 
-      if (!npp && !nama && !jenisPenugasan && !mataKuliah) continue;
-
-      if (!npp) {
-        anomalies.push({
-          id: `assign-nonpp-${tab.title}-${r}`,
-          type: 'penugasan_tanpa_npp',
-          severity: 'error',
-          sheetName: tab.title,
-          rowIndex: r + 1,
-          npp: '-',
-          nama: nama || '-',
-          message: `Penugasan "${jenisPenugasan || mataKuliah}" di tab "${tab.title}" baris ${r + 1} tidak memiliki NPP.`,
-        });
+      if (!rawNpp && !rawNama && !mataKuliah && !tanggal && wideRoleColumns.length === 0) {
         continue;
       }
 
-      const dedupKey = [
-        npp,
-        jenisPenugasan.toLowerCase(),
-        mataKuliah.toLowerCase(),
-        tanggal.toLowerCase(),
-        jam.toLowerCase(),
-        periode.toLowerCase(),
-      ].join('|');
-
-      const isDuplicate = seenAssignmentKeys.has(dedupKey);
-      if (isDuplicate) {
-        anomalies.push({
-          id: `assign-dup-${tab.title}-${r}`,
-          type: 'penugasan_duplikat',
-          severity: 'warning',
-          sheetName: tab.title,
-          rowIndex: r + 1,
-          npp,
-          nama: nama || masterMap.get(npp)?.nama || npp,
-          message: `Terdeteksi penugasan duplikat untuk NPP ${npp} (${jenisPenugasan} · ${mataKuliah} · ${tanggal} ${jam}). Baris ganda tidak dihitung ulang.`,
+      if (rawNpp || rawNama) {
+        pushAssignment(
+          tab,
+          r,
+          rawNpp,
+          rawNama,
+          jenisPenugasan,
+          mataKuliah || tab.title,
+          tanggal,
+          jam,
+          periode,
+          tahunAkademik,
+          fakultas,
+          qty,
+          tarif,
+          nominal
+        );
+      } else if (wideRoleColumns.length > 0 && (mataKuliah || tanggal || jam)) {
+        // Wide matrix exam schedule row (e.g., Tanggal | Jam | Mata Kuliah | Koordinator | Pengawas 1 | Pengawas 2)
+        wideRoleColumns.forEach((roleCol, cIdx) => {
+          const cellPerson = getStr(tab, r, roleCol);
+          if (!cellPerson || cellPerson === '-') return;
+          // Could contain multiple names separated by / or newline
+          const personParts = cellPerson.split(/[\n/;]+/).map((s) => s.trim()).filter(Boolean);
+          personParts.forEach((p, pIdx) => {
+            const looksLikeNpp = /^\d{3,4}\.\d{2}/.test(p);
+            pushAssignment(
+              tab,
+              r,
+              looksLikeNpp ? p : '',
+              looksLikeNpp ? '' : p,
+              roleCol.replace(/\s*\d+$/, '').trim(),
+              mataKuliah || tab.title,
+              tanggal,
+              jam,
+              periode,
+              tahunAkademik,
+              fakultas,
+              1,
+              tarif,
+              nominal,
+              `${cIdx}-${pIdx}`
+            );
+          });
         });
-      } else {
-        seenAssignmentKeys.add(dedupKey);
       }
-
-      const matchedLecturer = masterMap.has(npp);
-      if (!matchedLecturer) {
-        anomalies.push({
-          id: `assign-unmatched-${tab.title}-${r}`,
-          type: 'dosen_tidak_ditemukan',
-          severity: 'warning',
-          sheetName: tab.title,
-          rowIndex: r + 1,
-          npp,
-          nama: nama || '-',
-          message: `Penugasan NPP ${npp} (${nama || 'Tanpa Nama'}) pada "${tab.title}" belum terdaftar di tab Rekap/Master Dosen.`,
-        });
-      }
-
-      assignments.push({
-        id: `${tab.title}-${r}`,
-        npp,
-        namaDosen: nama || masterMap.get(npp)?.nama || npp,
-        jenisPenugasan: jenisPenugasan || 'Penugasan Ujian',
-        mataKuliah: mataKuliah || '-',
-        tanggal: tanggal || '-',
-        jam: jam || '-',
-        periode: periode === 'SEMUA' ? 'UMUM' : periode,
-        tahunAkademik,
-        fakultas,
-        jumlahPenugasan: qty > 0 ? qty : 1,
-        tarif,
-        nominal,
-        sourceSheet: tab.title,
-        sourceRow: r + 1,
-        matchedLecturer,
-        isDuplicate,
-      });
     }
   }
 
@@ -292,7 +426,18 @@ export function processSpreadsheetData(
     const map = mappings[tab.title];
     if (!map || map.role !== 'rekap_honor') continue;
 
-    const startRow = map.headerRowIndex + 1;
+    const startRow = map.dataStartRowIndex ?? tab.dataStartRowIndex ?? map.headerRowIndex + 1;
+    const defaultPeriode = tab.detectedPeriod || 'UTS';
+    const defaultTahun = tab.detectedAcademicYear || settings.academicYear;
+
+    // Detect count sub-columns if present (e.g. "Soal · Kelas", "Koreksi · Mhs", "Koor Pengawas · Kelas", "Pengawas · Kelas")
+    const soalKelasCol = tab.headers.find((h) => /soal.*kelas/i.test(h));
+    const koreksiMhsCol = tab.headers.find((h) => /koreksi.*(mhs|kelas)/i.test(h));
+    const koorKelasCol = tab.headers.find((h) => /koor.*kelas/i.test(h));
+    const pengawasKelasCol = tab.headers.find(
+      (h) => /pengawas.*kelas/i.test(h) && !/koor/i.test(h)
+    );
+
     for (let r = startRow; r < tab.rawValues.length; r++) {
       const npp = normalizeNpp(getStr(tab, r, map.fields.npp));
       const namaRaw = getStr(tab, r, map.fields.nama);
@@ -300,8 +445,8 @@ export function processSpreadsheetData(
 
       const master = masterMap.get(npp);
       const override = overrides[npp];
-      const periode = getStr(tab, r, map.fields.periode) || 'UMUM';
-      const tahunAkademik = getStr(tab, r, map.fields.tahunAkademik) || settings.academicYear;
+      const periode = getStr(tab, r, map.fields.periode) || defaultPeriode;
+      const tahunAkademik = getStr(tab, r, map.fields.tahunAkademik) || defaultTahun;
       const fakultas =
         getStr(tab, r, map.fields.fakultas) || master?.fakultas || settings.facultyName;
 
@@ -320,11 +465,22 @@ export function processSpreadsheetData(
 
         const val = colName ? getNum(tab, r, colName) : null;
         if (val !== null && val !== undefined) {
+          let qty = val > 0 ? 1 : 0;
+          if (comp.key === 'comp_soal' && soalKelasCol) {
+            qty = getNum(tab, r, soalKelasCol) ?? qty;
+          } else if (comp.key === 'comp_koreksi' && koreksiMhsCol) {
+            qty = getNum(tab, r, koreksiMhsCol) ?? qty;
+          } else if (comp.key === 'comp_koordinator_pengawas' && koorKelasCol) {
+            qty = getNum(tab, r, koorKelasCol) ?? qty;
+          } else if (comp.key === 'comp_pengawas' && pengawasKelasCol) {
+            qty = getNum(tab, r, pengawasKelasCol) ?? qty;
+          }
+
           compItems.push({
             key: comp.key,
             label,
-            jumlah: val > 0 ? 1 : 0,
-            tarif: val > 0 ? val : null,
+            jumlah: qty,
+            tarif: qty > 0 && val > 0 ? Math.round(val / qty) : val > 0 ? val : null,
             total: val,
             source: 'spreadsheet_column',
           });
@@ -336,7 +492,6 @@ export function processSpreadsheetData(
       const ssPajak = getNum(tab, r, map.fields.pajak);
       const ssHonorBersih = getNum(tab, r, map.fields.honorBersih);
 
-      // If no per-component columns exist, fall back to nominalHonor column as a single item
       if (compItems.length === 0 && ssHonorKotor !== null) {
         compItems.push({
           key: 'nominal_utama',
@@ -350,8 +505,7 @@ export function processSpreadsheetData(
       }
 
       const key = `${npp}__${periode}`;
-      const existing = recordMap.get(key);
-      if (!existing) {
+      if (!recordMap.has(key)) {
         const calcKotor = sumComponents;
         const effectiveKotor = ssHonorKotor ?? calcKotor;
         const calcPajak = Math.round(effectiveKotor * (settings.taxRatePercent / 100));
@@ -396,27 +550,23 @@ export function processSpreadsheetData(
     }
   }
 
-  // Also ensure lecturers with assignments only (no rekap_honor row) or master-only with assignments are surfaced safely
+  // Attach assignments to matching lecturers
   for (const a of assignments) {
     if (a.isDuplicate) continue;
     const key = `${a.npp}__${a.periode}`;
-    if (!recordMap.has(key)) {
-      // Check if lecturer exists under any period in recordMap
+    if (recordMap.has(key)) {
+      recordMap.get(key)!.assignments.push(a);
+    } else {
       const matchingKey = Array.from(recordMap.keys()).find((k) => k.startsWith(`${a.npp}__`));
       if (matchingKey) {
-        const rec = recordMap.get(matchingKey)!;
-        rec.assignments.push(a);
-        continue;
+        recordMap.get(matchingKey)!.assignments.push(a);
       }
-    } else {
-      recordMap.get(key)!.assignments.push(a);
     }
   }
 
-  // Attach assignments & build Rekap Jaga + Reconciliation checks + History status
+  // Build Rekap Jaga & Reconciliation checks
   const lecturers: LecturerHonorRecord[] = [];
   for (const rec of recordMap.values()) {
-    // Sort assignments chronologically by tanggal then jam
     rec.assignments.sort((x, y) => {
       const cmp = x.tanggal.localeCompare(y.tanggal);
       return cmp !== 0 ? cmp : x.jam.localeCompare(y.jam);
@@ -433,10 +583,41 @@ export function processSpreadsheetData(
       buckets[bKey].nominal += a.nominal ?? 0;
     }
 
+    // If no detailed assignment rows populated a bucket, derive counts from non-zero Rincian components so Tabel B matches Rincian
+    if (rec.assignments.length === 0) {
+      for (const comp of rec.components) {
+        if (comp.total <= 0) continue;
+        if (comp.key === 'comp_koordinator_pengawas') {
+          buckets['uts_koor'].jumlah += comp.jumlah || 1;
+          buckets['uts_koor'].nominal += comp.total;
+          totalJaga += comp.jumlah || 1;
+        } else if (comp.key === 'comp_pengawas') {
+          buckets['pengawas_umum'].jumlah += comp.jumlah || 1;
+          buckets['pengawas_umum'].nominal += comp.total;
+          totalJaga += comp.jumlah || 1;
+        } else if (comp.key === 'comp_osce') {
+          buckets['osce_umum'].jumlah += comp.jumlah || 1;
+          buckets['osce_umum'].nominal += comp.total;
+          totalJaga += comp.jumlah || 1;
+        } else if (comp.key === 'comp_soal') {
+          buckets['soal'].jumlah += comp.jumlah || 1;
+          buckets['soal'].nominal += comp.total;
+          totalJaga += comp.jumlah || 1;
+        } else if (comp.key === 'comp_koreksi') {
+          buckets['koreksi'].jumlah += comp.jumlah || 1;
+          buckets['koreksi'].nominal += comp.total;
+          totalJaga += comp.jumlah || 1;
+        } else if (comp.key === 'comp_panitia') {
+          buckets['panitia'].jumlah += comp.jumlah || 1;
+          buckets['panitia'].nominal += comp.total;
+          totalJaga += comp.jumlah || 1;
+        }
+      }
+    }
+
     rec.totalPenugasan = totalJaga;
     rec.rekapJaga = Object.values(buckets).filter((b) => b.jumlah > 0);
 
-    // Check warnings & anomalies
     if (!rec.nomorRekening) {
       rec.warnings.push('Nomor rekening belum tersedia');
       anomalies.push({
@@ -452,7 +633,7 @@ export function processSpreadsheetData(
     }
 
     const hasDiscrepancy =
-      Math.abs(rec.selisihKotor) > 1 || Math.abs(rec.selisihBersih) > 1;
+      Math.abs(rec.selisihKotor) > 5 || Math.abs(rec.selisihBersih) > 5;
     if (hasDiscrepancy) {
       rec.reconciliationStatus = rec.reconciliationAcknowledged ? 'tervalidasi' : 'selisih';
       rec.warnings.push(
@@ -486,7 +667,6 @@ export function processSpreadsheetData(
     lecturers.push(rec);
   }
 
-  // Sort lecturers alphabetically
   lecturers.sort((a, b) => a.namaDosen.localeCompare(b.namaDosen, 'id'));
 
   const periodSet = new Set<string>();

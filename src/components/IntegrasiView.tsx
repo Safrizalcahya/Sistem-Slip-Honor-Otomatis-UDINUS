@@ -418,6 +418,45 @@ export const IntegrasiView: React.FC<IntegrasiViewProps> = ({
               </div>
             </div>
           )}
+
+          {activeAuditTab && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-200">
+                <h4 className="text-sm font-display font-bold text-slate-900">
+                  Pratinjau 6 Baris Data Awal — &ldquo;{activeAuditTab.title}&rdquo;
+                </h4>
+                <p className="text-xs text-slate-500">
+                  Data dimulai dari baris ke-{activeAuditTab.dataStartRowIndex + 1} (header baris ke-{activeAuditTab.headerRowIndex + 1}).
+                </p>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-[11px]">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                      {activeAuditTab.headers.slice(0, 14).map((h, i) => (
+                        <th key={i} className="py-2 px-2.5 font-semibold whitespace-nowrap">
+                          {h}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {activeAuditTab.formattedValues
+                      .slice(activeAuditTab.dataStartRowIndex, activeAuditTab.dataStartRowIndex + 6)
+                      .map((row, rIdx) => (
+                        <tr key={rIdx}>
+                          {activeAuditTab.headers.slice(0, 14).map((_, cIdx) => (
+                            <td key={cIdx} className="py-1.5 px-2.5 text-slate-700 whitespace-nowrap max-w-[180px] truncate">
+                              {row[cIdx] || '-'}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

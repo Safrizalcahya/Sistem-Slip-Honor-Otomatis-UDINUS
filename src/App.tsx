@@ -123,13 +123,25 @@ export default function App() {
     async (report: SpreadsheetAuditReport, existingMappings: SpreadsheetMappingConfig) => {
       const mergedMappings: SpreadsheetMappingConfig = { ...existingMappings };
       for (const tab of report.tabs) {
-        if (!mergedMappings[tab.title]) {
+        const prev = mergedMappings[tab.title];
+        const prevMappedHeaders = prev ? Object.values(prev.fields).filter(Boolean) as string[] : [];
+        const validRatio =
+          prevMappedHeaders.length > 0
+            ? prevMappedHeaders.filter((h) => tab.headers.includes(h)).length /
+              prevMappedHeaders.length
+            : 0;
+        const structureChanged =
+          !prev ||
+          prev.dataStartRowIndex !== tab.dataStartRowIndex ||
+          validRatio < 0.7;
+
+        if (structureChanged) {
           mergedMappings[tab.title] = buildAutoMappingForTab(tab);
         } else {
-          // Ensure headerRowIndex stays synced if headers match
           mergedMappings[tab.title] = {
-            ...mergedMappings[tab.title],
+            ...prev,
             headerRowIndex: tab.headerRowIndex,
+            dataStartRowIndex: tab.dataStartRowIndex,
           };
         }
       }

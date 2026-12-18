@@ -4,6 +4,7 @@ import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import {
   AppSettings,
+  AssignmentItem,
   LecturerHonorRecord,
   SlipPreviewOverrides,
 } from '../types';
@@ -559,6 +560,47 @@ export function exportRekapExcel(
 
   const pClean = (settings.activePeriod || 'SEMUA').replace(/[^\w]/g, '_');
   XLSX.writeFile(wb, `REKAP_HONOR_UDINUS_${pClean}.xlsx`);
+}
+
+export function exportScheduleSpreadsheetExcel(assignments: AssignmentItem[]): void {
+  const cleanRows = assignments
+    .filter((a) => !a.isDuplicate)
+    .map((a, idx) => ({
+      No: idx + 1,
+      NPP: a.npp,
+      'Nama Dosen': a.namaDosen,
+      'Sumber Tab': a.sourceSheet,
+      'Periode Ujian': a.periode,
+      'Tahun Akademik': a.tahunAkademik,
+      'Jenis Penugasan': a.jenisPenugasan,
+      'Mata Kuliah': a.mataKuliah,
+      Tanggal: a.tanggal,
+      Jam: a.jam,
+      Jumlah: a.jumlahPenugasan,
+    }));
+
+  const ws = XLSX.utils.json_to_sheet(
+    cleanRows.length > 0
+      ? cleanRows
+      : [
+          {
+            No: 1,
+            NPP: '0686.21.2024.154',
+            'Nama Dosen': 'SAFRIZAL CAHYA NUGRAHA, S.Kom',
+            'Sumber Tab': '20261_UTS-PENGAWAS',
+            'Periode Ujian': 'UTS',
+            'Tahun Akademik': '2026/2027',
+            'Jenis Penugasan': 'Pengawas Ujian',
+            'Mata Kuliah': 'Contoh Mata Kuliah',
+            Tanggal: '2026-10-19',
+            Jam: '08:00 - 10:00',
+            Jumlah: 1,
+          },
+        ]
+  );
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Rincian_Jadwal');
+  XLSX.writeFile(wb, 'RINCIAN_JADWAL_PENUGASAN_UDINUS.xlsx');
 }
 
 export function downloadRekapSummaryPdf(

@@ -166,75 +166,151 @@ function inferColumnType(samples: (string | number | boolean | null)[]): ColumnD
   return 'text';
 }
 
-function detectSheetRole(title: string, headers: string[]): SheetRole {
+function detectSheetRole(
+  title: string,
+  headers: string[],
+  isInitialGid = false
+): SheetRole {
   const t = title.toLowerCase();
   const hJoined = headers.join(' ').toLowerCase();
 
+  if (isInitialGid || t === 'rincian' || t.includes('rekap')) {
+    return 'rekap_honor';
+  }
   if (t.includes('tarif') || t.includes('referensi') || t.includes('standar')) {
     return 'tarif_referensi';
   }
   if (
+    t.includes('bank') ||
+    t.includes('master') ||
+    (t.includes('dosen') && !t.includes('pengawas') && !t.includes('osce') && !t.includes('soal'))
+  ) {
+    return 'master_dosen';
+  }
+  if (
+    t.includes('pengawas') ||
+    t.includes('osce') ||
+    t.includes('soca') ||
+    t.includes('soal') ||
+    t.includes('koreksi') ||
+    t.includes('panitia') ||
     t.includes('jadwal') ||
     t.includes('penugasan') ||
     t.includes('jaga') ||
+    t.includes('list ujian') ||
     t.includes('sk ') ||
     (hJoined.includes('mata kuliah') && (hJoined.includes('tanggal') || hJoined.includes('jam')))
   ) {
     return 'penugasan';
   }
+  if (t.includes('biku')) {
+    return 'lainnya';
+  }
   if (
-    t.includes('rekap') ||
-    t.includes('honor') ||
-    t.includes('gaji') ||
-    t.includes('pembayaran') ||
-    hJoined.includes('honor') ||
-    hJoined.includes('pajak') ||
-    hJoined.includes('pph') ||
-    hJoined.includes('bersih')
+    hJoined.includes('honor kotor') ||
+    (hJoined.includes('pajak') && hJoined.includes('honor bersih'))
   ) {
     return 'rekap_honor';
   }
-  if (
-    t.includes('dosen') ||
-    t.includes('master') ||
-    t.includes('pegawai') ||
-    (hJoined.includes('rekening') && hJoined.includes('bank'))
-  ) {
+  if (hJoined.includes('rekening') && hJoined.includes('bank')) {
     return 'master_dosen';
   }
   return 'lainnya';
 }
 
+function detectPeriodAndYearFromTab(
+  title: string,
+  rawValues: (string | number | boolean | null)[][],
+  headerRowIndex: number
+): { period?: string; academicYear?: string } {
+  const bannerText = [
+    title,
+    ...rawValues.slice(0, headerRowIndex).flat().map((c) => String(c ?? '')),
+  ]
+    .join(' ')
+    .toUpperCase();
+
+  let period: string | undefined;
+  if (/\bOSCE\b/.test(bannerText) && !/\bUTS\b/.test(bannerText)) period = 'OSCE';
+  else if (/\bSOCA\b/.test(bannerText) && !/\bUTS\b/.test(bannerText)) period = 'SOCA';
+  else if (/\bUTS\b/.test(bannerText)) period = 'UTS';
+  else if (/\bUAS\b/.test(bannerText)) period = 'UAS';
+
+  const yearMatch = bannerText.match(/\b(20\d{2}\s*\/\s*20\d{2})\b/);
+  const academicYear = yearMatch ? yearMatch[1].replace(/\s+/g, '') : undefined;
+  return { period, academicYear };
+}
+
+function isMergedSubHeaderRow(
+  primaryRow: (string | number | boolean | null)[],
+  candidateRow: (string | number | boolean | null)[] | undefined
+): boolean {
+  if (!candidateRow || candidateRow.length === 0) return false;
+  const nonEmptyCells = candidateRow.filter(
+    (c) => c !== null && c !== undefined && String(c).trim() !== ''
+  );
+  if (nonEmptyCells.length < 2) return false;
+
+  // Primary header row must have at least one empty gap (merged parent cell) AND candidate row must also leave at least one primary cell empty (e.g. No/NPP/Nama)
+  const primaryStrings = primaryRow.map((c) => String(c ?? '').trim());
+  const lastPrimaryIdx = primaryStrings.reduce((acc, s, idx) => (s ? idx : acc), -1);
+  const hasPrimaryGap = primaryStrings.slice(0, lastPrimaryIdx + 1).some((s) => s === '');
+  const hasCandidateEmptyUnderPrimary = primaryStrings.some(
+    (p, idx) => p !== '' && String(candidateRow[idx] ?? '').trim() === ''
+  );
+  if (!hasPrimaryGap || !hasCandidateEmptyUnderPrimary) {
+    return false;
+  }
+
+  // Reject data rows containing NPPs, row index 1, dates, times, or numbers
+  for (const c of nonEmptyCells) {
+    const s = String(c).trim();
+    if (
+      s === '1' ||
+      /^\d{1,4}\.\d{2}\./.test(s) ||
+      /^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(s) ||
+      /^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}/.test(s) ||
+      /\d{1,2}[:.]\d{2}\s*[-–]/.test(s) ||
+      /^rp\.?\s*[\d.,]+$/i.test(s) ||
+      /^\d[\d.,]*$/.test(s)
+    ) {
+      return false;
+    }
+  }
+
+  return nonEmptyCells.every((c) => String(c).trim().length <= 40);
+}
+
 const FIELD_PATTERNS: { field: StandardFieldKey; patterns: RegExp[] }[] = [
   { field: 'npp', patterns: [/^npp$/i, /\bnpp\b/i, /\bnip\b/i, /id.?dosen/i] },
   { field: 'nama', patterns: [/^nama$/i, /nama.?dosen/i, /nama.?penerima/i, /penerima/i] },
-  { field: 'bank', patterns: [/nama.?bank/i, /^bank$/i] },
+  { field: 'bank', patterns: [/nama.?bank/i, /^bank$/i, /bank.?transfer/i, /\bbank\b/i] },
   { field: 'rekening', patterns: [/no\.?\s*rek/i, /nomor.?rekening/i, /^rekening$/i, /norek/i] },
-  { field: 'jenisPenugasan', patterns: [/jenis.?penugasan/i, /jenis.?tugas/i, /\bperan\b/i, /\btugas\b/i, /\bjabatan\b/i, /\bposisi\b/i] },
-  { field: 'mataKuliah', patterns: [/mata.?kuliah/i, /\bmatkul\b/i, /\bmk\b/i, /\bblok\b/i, /\bmodul\b/i, /kegiatan/i] },
-  { field: 'tanggal', patterns: [/^tanggal$/i, /\btgl\b/i, /hari.?tgl/i, /\bdate\b/i] },
-  { field: 'jam', patterns: [/^jam$/i, /\bwaktu\b/i, /\bsesi\b/i, /pukul/i] },
+  { field: 'jenisPenugasan', patterns: [/jenis.?penugasan/i, /jenis.?tugas/i, /\bperan\b/i, /\btugas\b/i, /\bjabatan\b/i, /\bposisi\b/i, /\bstatus\b/i] },
+  { field: 'mataKuliah', patterns: [/mata.?kuliah/i, /\bmatkul\b/i, /\bmk\b/i, /\bblok\b/i, /\bmodul\b/i, /\bstasi\b/i, /materi/i, /kegiatan/i, /ujian/i] },
+  { field: 'tanggal', patterns: [/^tanggal$/i, /\btgl\b/i, /hari.?tgl/i, /\bhari\b/i, /\bdate\b/i] },
+  { field: 'jam', patterns: [/^jam$/i, /\bwaktu\b/i, /\bpukul\b/i, /\bsesi\b/i] },
   { field: 'periode', patterns: [/^periode/i, /jenis.?ujian/i, /tahap/i] },
   { field: 'tahunAkademik', patterns: [/tahun.?akademik/i, /\bta\b/i, /semester/i] },
   { field: 'fakultas', patterns: [/fakultas/i, /\bunit\b/i, /\bprodi\b/i, /program.?studi/i] },
-  { field: 'jumlahKelas', patterns: [/jml.?kelas/i, /jumlah.?kelas/i, /^kelas$/i] },
-  { field: 'jumlahMahasiswa', patterns: [/jml.?mhs/i, /jumlah.?mahasiswa/i, /mahasiswa/i] },
+  { field: 'comp_panitia', patterns: [/\bpanitia\b/i] },
+  { field: 'comp_osce', patterns: [/\bosce\b/i, /praktik/i] },
+  { field: 'comp_soca', patterns: [/\bsoca\b/i] },
+  { field: 'comp_soal', patterns: [/honor\s*soal/i, /pembuatan.?soal/i, /^soal/i] },
+  { field: 'comp_koreksi', patterns: [/honor\s*koreksi/i, /^koreksi/i] },
+  { field: 'comp_koordinator_pengawas', patterns: [/honor\s*koor/i, /koordinator.?pengawas/i, /koor\.?\s*pengawas/i] },
+  { field: 'comp_pengawas', patterns: [/honor\s*pengawas/i, /^pengawas/i] },
+  { field: 'comp_penguji', patterns: [/honor\s*penguji/i, /^penguji/i] },
+  { field: 'comp_probandus', patterns: [/probandus/i] },
+  { field: 'comp_pendamping', patterns: [/pendamping/i] },
+  { field: 'comp_lainnya', patterns: [/lainnya/i, /tambahan/i, /insentif/i] },
+  { field: 'jumlahKelas', patterns: [/jml.?kelas/i, /jumlah.?kelas/i, /\bkelas\b/i] },
+  { field: 'jumlahMahasiswa', patterns: [/jml.?mhs/i, /jumlah.?mahasiswa/i, /\bmhs\b/i, /mahasiswa/i] },
   { field: 'jumlahJaga', patterns: [/jml.?jaga/i, /jumlah.?jaga/i, /jumlah.?penugasan/i, /^jumlah$/i, /^qty$/i, /^vol/i] },
   { field: 'tarif', patterns: [/^tarif/i, /satuan/i, /besaran/i, /rate/i] },
   { field: 'honorBersih', patterns: [/honor.?bersih/i, /total.?diterima/i, /netto/i, /dibayar/i, /^bersih$/i] },
   { field: 'pajak', patterns: [/pajak/i, /pph/i, /potongan/i] },
-  { field: 'nominalHonor', patterns: [/honor.?kotor/i, /total.?honor/i, /nominal.?honor/i, /^nominal$/i, /bruto/i, /^jumlah.?honor$/i] },
-  { field: 'comp_panitia', patterns: [/panitia/i] },
-  { field: 'comp_osce', patterns: [/osce/i, /praktik/i] },
-  { field: 'comp_soca', patterns: [/soca/i] },
-  { field: 'comp_soal', patterns: [/soal/i, /pembuatan.?soal/i, /naskah/i] },
-  { field: 'comp_koreksi', patterns: [/koreksi/i] },
-  { field: 'comp_koordinator_pengawas', patterns: [/koordinator.?pengawas/i, /koor\.?\s*pengawas/i, /koord/i] },
-  { field: 'comp_pengawas', patterns: [/^pengawas/i, /honor.?pengawas/i] },
-  { field: 'comp_penguji', patterns: [/penguji/i] },
-  { field: 'comp_probandus', patterns: [/probandus/i] },
-  { field: 'comp_pendamping', patterns: [/pendamping/i] },
-  { field: 'comp_lainnya', patterns: [/lainnya/i, /tambahan/i, /insentif/i] },
+  { field: 'nominalHonor', patterns: [/honor.?kotor/i, /total.?honor/i, /nominal.?honor/i, /^nominal$/i, /bruto/i, /^jumlah.?honor$/i, /^honor$/i] },
 ];
 
 export function buildAutoMappingForTab(tab: SpreadsheetTabAudit): SheetColumnMapping {
@@ -256,6 +332,7 @@ export function buildAutoMappingForTab(tab: SpreadsheetTabAudit): SheetColumnMap
     sheetTitle: tab.title,
     role: tab.detectedRole,
     headerRowIndex: tab.headerRowIndex,
+    dataStartRowIndex: tab.dataStartRowIndex,
     fields,
   };
 }
@@ -271,24 +348,44 @@ export function buildTabAudit(
   const headerRowIndex = detectHeaderRowIndex(rawValues);
   const rawHeaderRow = rawValues[headerRowIndex] || [];
   const fmtHeaderRow = formattedValues[headerRowIndex] || [];
+  const rawSubRow = rawValues[headerRowIndex + 1];
+  const fmtSubRow = formattedValues[headerRowIndex + 1];
+  const hasSubHeader = isMergedSubHeaderRow(rawHeaderRow, rawSubRow);
+  const dataStartRowIndex = hasSubHeader ? headerRowIndex + 2 : headerRowIndex + 1;
+
   const maxCols = Math.max(
     rawHeaderRow.length,
+    rawSubRow?.length ?? 0,
     ...rawValues.slice(0, 30).map((r) => (r ? r.length : 0)),
     0
   );
 
   const headers: string[] = [];
   const columns: ColumnProfile[] = [];
-  const dataRows = rawValues.slice(headerRowIndex + 1);
+  const dataRows = rawValues.slice(dataStartRowIndex);
 
+  let lastParentHeader = '';
   for (let c = 0; c < maxCols; c++) {
-    const rawH = rawHeaderRow[c];
-    const fmtH = fmtHeaderRow[c];
-    let headerName = String(fmtH ?? rawH ?? '').trim();
+    const rawTop = String(fmtHeaderRow[c] ?? rawHeaderRow[c] ?? '').trim();
+    if (rawTop) {
+      lastParentHeader = rawTop;
+    }
+    const rawSub = hasSubHeader
+      ? String(fmtSubRow?.[c] ?? rawSubRow?.[c] ?? '').trim()
+      : '';
+
+    let headerName = '';
+    if (rawTop && rawSub && rawTop.toLowerCase() !== rawSub.toLowerCase()) {
+      headerName = `${rawTop} · ${rawSub}`;
+    } else if (!rawTop && rawSub) {
+      headerName = lastParentHeader ? `${lastParentHeader} · ${rawSub}` : rawSub;
+    } else {
+      headerName = rawTop || rawSub;
+    }
+
     if (!headerName) {
       headerName = `Kolom_${colIndexToLetter(c)}`;
     }
-    // Ensure unique header names within the tab
     if (headers.includes(headerName)) {
       headerName = `${headerName} (${colIndexToLetter(c)})`;
     }
@@ -306,17 +403,26 @@ export function buildTabAudit(
     });
   }
 
+  const { period, academicYear } = detectPeriodAndYearFromTab(
+    title,
+    rawValues,
+    headerRowIndex
+  );
+
   return {
     sheetId,
     title,
     hidden,
     isInitialGid: sheetId === initialGid,
-    totalRows: Math.max(0, rawValues.length - (headerRowIndex + 1)),
+    totalRows: Math.max(0, rawValues.length - dataStartRowIndex),
     totalCols: maxCols,
     headerRowIndex,
+    dataStartRowIndex,
+    detectedPeriod: period,
+    detectedAcademicYear: academicYear,
     headers,
     columns,
-    detectedRole: detectSheetRole(title, headers),
+    detectedRole: detectSheetRole(title, headers, sheetId === initialGid),
     rawValues,
     formattedValues,
   };

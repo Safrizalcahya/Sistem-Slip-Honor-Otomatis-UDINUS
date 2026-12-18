@@ -62,7 +62,10 @@ export interface SpreadsheetTabAudit {
   isInitialGid: boolean;
   totalRows: number;
   totalCols: number;
-  headerRowIndex: number; // 0-based index in rawValues
+  headerRowIndex: number; // 0-based index of top header row
+  dataStartRowIndex: number; // 0-based index of first data row (headerRowIndex + 1 or + 2 for 2-row merged headers)
+  detectedPeriod?: string;
+  detectedAcademicYear?: string;
   headers: string[];
   columns: ColumnProfile[];
   detectedRole: SheetRole;
@@ -115,6 +118,7 @@ export interface SheetColumnMapping {
   sheetTitle: string;
   role: SheetRole;
   headerRowIndex: number;
+  dataStartRowIndex?: number;
   fields: Partial<Record<StandardFieldKey, string>>; // fieldKey -> exact column header name
 }
 
