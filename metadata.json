@@ -1,0 +1,6 @@
+{
+  "name": "Sistem Slip Honor Otomatis UDINUS",
+  "description": "Dashboard administrasi dan generator slip honorarium dosen Universitas Dian Nuswantoro berbasis Google Spreadsheet secara read-only dengan pratinjau dan ekspor PDF/ZIP.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
